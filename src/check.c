@@ -19,7 +19,14 @@
  * stream is left out, as when the player jumps; the pictures either had not shown yet are
  * dropped. --held: buffers the player holds and never frees, given with START, or with --jump
  * with the first FLUSH (pictures the processor made after a fault): the decoder must make no
- * picture in them. */
+ * picture in them. --full: once a jump is due no picture is freed, and the jump is made when the
+ * decoder waits for a buffer, as with a player that has pictures in hand (the player's side of the
+ * protocol does not show that wait, so this is for the decoder in this process).
+ *
+ * --damage: bytes of the stream are changed, as on a scratched disc. libmpeg2 alone and the decoder
+ * then need not skip the same pictures, so nothing is compared: the decoder must read all of the
+ * stream without a fault. Built with -fsanitize=address,undefined the test also finds what it reads
+ * or writes outside its memory. */
 #define _GNU_SOURCE                           /* memfd_create */
 #include "check.h"
 #include "client.h"
@@ -50,6 +57,7 @@
 #define CURSOR_ROOM 0x10000u                  /* the end of video memory: the hardware cursor */
 #define MAXQ 32
 #define JUMP_PACKETS 40                       /* stream pieces left out at a jump */
+#define DAMAGE_EVERY 16                       /* one stream piece in this many is damaged, on average */
 
 struct pic {                                  /* a picture waiting for its counterpart */
     uint8_t *p[3];
@@ -65,6 +73,9 @@ struct run {
     struct share *lock;                       /* ... the lock, taken around reading video memory */
     struct dec_layout L;
     uint32_t held;                            /* the buffers the player holds for good now (--held) */
+    int keep, waits;                          /* --full: pictures are not freed; the decoder waits for a buffer */
+    uint32_t kept;                            /* ... the buffers of those pictures */
+    uint32_t random;                          /* --damage: the state of the random numbers */
     struct r128 chip;
     int have_chip;
     struct model model;
@@ -269,7 +280,17 @@ static void take(struct run *r, const struct dec_picture *dp)
         }
     }
     if (r->lock) share_unlock(r->lock);
-    d_free(r, dp->buf);
+    if (r->keep) r->kept |= 1u << dp->buf;
+    else d_free(r, dp->buf);
+}
+
+/* Those pictures freed, but for the buffers the player holds for good */
+static void free_kept(struct run *r)
+{
+    for (int b = 0; b < r->L.nbuf; b++)
+        if ((r->kept & ~r->held) >> b & 1) d_free(r, b);
+    r->kept = 0;
+    r->keep = r->waits = 0;
 }
 
 /* A picture as a PGM: Y, then U and V side by side below it */
@@ -361,7 +382,8 @@ static int run_decoder(struct run *r, long *pictures)
         case DEC_ENDED:
             return 1;
         case DEC_NEED_BUFFER:
-            if (r->o->speed || !r->ndq) { printf("no buffer free, and none held\n"); return 0; }
+            if (r->keep) { r->waits = 1; return 1; }
+            if (!r->ref || !r->ndq) { printf("no buffer free, and none held\n"); return 0; }
             ref_parse(r);
             compare(r);
             if (r->ndq) { printf("no buffer free: libmpeg2 gives no pictures\n"); return 0; }
@@ -374,15 +396,42 @@ static int run_decoder(struct run *r, long *pictures)
         }
         case DEC_PICTURE:
             ++*pictures;
-            if (r->o->speed) d_free(r, dp.buf);
+            if (!r->ref && !r->keep) d_free(r, dp.buf);
+            else if (!r->ref) r->kept |= 1u << dp.buf;
             else take(r, &dp);
             break;
         case DEC_UNSUPPORTED:
+            if (r->o->damage) {
+                /* a damaged sequence header: the player goes on as after a jump */
+                d_flush(r, r->held);
+                return 1;
+            }
+            /* fall through */
         case DEC_FAULT:
             printf("%s: %s\n", e == DEC_FAULT ? "fault" : "unsupported", d_error(r));
             return 0;
         }
     }
+}
+
+/* --damage: up to four bytes of the piece changed, in one piece of DAMAGE_EVERY. The piece is the
+ * stream's own copy */
+static uint32_t random_next(struct run *r)
+{
+    r->random ^= r->random << 13;
+    r->random ^= r->random >> 17;
+    r->random ^= r->random << 5;
+    return r->random;
+}
+static const uint8_t *damaged(struct run *r, const uint8_t *p, size_t n, uint8_t *copy, size_t cap)
+{
+    if (random_next(r) % DAMAGE_EVERY || !n || n > cap) return p;
+    memcpy(copy, p, n);
+    for (uint32_t k = random_next(r) % 4 + 1; k; k--) {
+        size_t at = random_next(r) % n;
+        copy[at] = (uint8_t)(random_next(r) >> 8);
+    }
+    return copy;
 }
 
 int check_run(const struct check_options *o)
@@ -460,7 +509,8 @@ int check_run(const struct check_options *o)
         r->dec = dec_new(&r->L, &target);
         if (!r->dec) { printf("the decoder cannot start\n"); return 2; }
     }
-    if (!o->speed) {
+    r->random = o->damage;
+    if (!o->speed && !o->damage) {
         r->ref = mpeg2_init();
         r->ri = mpeg2_info(r->ref);
         r->ref_need_key = 1;
@@ -475,6 +525,9 @@ int check_run(const struct check_options *o)
     int ok = 1;
     double t0 = now();
     while (ok && (!o->pictures || pictures < o->pictures) && stream_next(s, &p, &n, &pts)) {
+        static uint8_t copy[0x10000];
+        if (o->damage) p = damaged(r, p, n, copy, sizeof copy);
+        if (o->full && pictures >= next_jump) r->keep = 1;
         d_data(r, p, n, pts);
         if (r->ref) {
             if (pts != DEC_NO_PTS) mpeg2_tag_picture(r->ref, (uint32_t)pts, (uint32_t)((uint64_t)pts >> 32));
@@ -485,7 +538,7 @@ int check_run(const struct check_options *o)
             ref_parse(r);
             compare(r);
         }
-        if (ok && o->jump && pictures >= next_jump) {
+        if (ok && o->jump && pictures >= next_jump && (!o->full || r->waits)) {
             /* the pictures either had not shown yet are dropped, both decoders flushed, part of the stream left out */
             next_jump = pictures + o->jump;
             jumps++;
@@ -495,6 +548,7 @@ int check_run(const struct check_options *o)
             r->ndq = r->nrq = 0;
             r->held = o->held & ((1u << r->L.nbuf) - 1);
             d_flush(r, r->held);
+            free_kept(r);
             if (r->ref) {
                 mpeg2_reset(r->ref, 0);
                 r->ref_jumped = 1;
@@ -506,6 +560,7 @@ int check_run(const struct check_options *o)
     }
     if (ok && (!o->pictures || pictures < o->pictures)) {
         static uint8_t end_code[4] = { 0, 0, 1, 0xb7 };
+        free_kept(r);
         d_end(r);
         ok = run_decoder(r, &pictures);
         if (r->ref) {
@@ -526,7 +581,11 @@ int check_run(const struct check_options *o)
     if (st && st->dropped) printf("macroblocks left out: %ld, the first because of %s\n", st->dropped, st->dropped_why);
     if (jumps) printf("jumps: %ld, pictures dropped at them: %ld\n", jumps, left_at_jumps);
     int result = ok ? 0 : 1;
-    if (!o->speed) {
+    if (o->damage) {
+        if (!pictures) result = 1;
+        printf("%s\n", result ? "FAILED" : "passed");
+    }
+    if (r->ref) {
         if (r->ndq || r->nrq) {
             printf("pictures left over: the decoder %d, libmpeg2 %d (PTS:", r->ndq, r->nrq);
             for (int i = 0; i < r->ndq; i++) printf(" %lld", (long long)r->dq[i].pts);

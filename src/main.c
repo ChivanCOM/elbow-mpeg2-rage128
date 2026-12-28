@@ -2,13 +2,15 @@
  *
  *   elbow-mpeg2-rage128 --serve FD
  *       decodes for a player at the other end of socket FD (elbow/rage128_decoder.h, serve.c)
- *   elbow-mpeg2-rage128 --check FILE [--model] [--protocol] [--jump N] [--held MASK] [--pictures N]
- *                       [--verbose] [--dump DIR] [--microcode FILE]
+ *   elbow-mpeg2-rage128 --check FILE [--model] [--protocol] [--jump N [--full]] [--held MASK]
+ *                       [--damage N] [--pictures N] [--verbose] [--dump DIR] [--microcode FILE]
  *       decodes FILE with the chip (or the model) and with libmpeg2 alone, and compares the pictures
  *       (--protocol: through a copy of this program in serve mode, as the player decodes; --jump:
- *       a jump every N pictures; --held: the buffers of MASK held by the player and never freed, as
- *       pictures the processor made, from the start, or with --jump from the first jump on; --dump:
- *       the first pictures that differ written to DIR as PGM files)
+ *       a jump every N pictures; --full: each jump made while the decoder waits for a buffer, not
+ *       with --protocol; --held: the buffers of MASK held by the player and never freed, as
+ *       pictures the processor made, from the start, or with --jump from the first jump on;
+ *       --damage: bytes of the stream changed, at places N decides, and nothing compared: the
+ *       decoder must only go on; --dump: the first pictures that differ written to DIR as PGM files)
  *   elbow-mpeg2-rage128 --speed FILE [--model] [--pictures N] [--microcode FILE]
  *       decodes FILE with the chip alone, timed
  *   elbow-mpeg2-rage128 --probe
@@ -34,8 +36,8 @@ extern const uint8_t elbow_r128_microcode[2048];
 static int usage(void)
 {
     fprintf(stderr, "usage: elbow-mpeg2-rage128 --serve FD\n"
-                    "       elbow-mpeg2-rage128 --check FILE [--model] [--protocol] [--jump N] [--held MASK] [--pictures N] [--verbose]\n"
-                    "                           [--dump DIR] [--microcode FILE]\n"
+                    "       elbow-mpeg2-rage128 --check FILE [--model] [--protocol] [--jump N [--full]] [--held MASK] [--damage N]\n"
+                    "                           [--pictures N] [--verbose] [--dump DIR] [--microcode FILE]\n"
                     "       elbow-mpeg2-rage128 --speed FILE [--model] [--pictures N] [--microcode FILE]\n"
                     "       elbow-mpeg2-rage128 --probe\n");
     return 2;
@@ -79,6 +81,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--verbose")) o.verbose = 1;
         else if (!strcmp(a, "--protocol")) o.protocol = 1;
         else if (!strcmp(a, "--jump") && i + 1 < argc) o.jump = atol(argv[++i]);
+        else if (!strcmp(a, "--full")) o.full = 1;
+        else if (!strcmp(a, "--damage") && i + 1 < argc) o.damage = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (!strcmp(a, "--held") && i + 1 < argc) o.held = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (!strcmp(a, "--dump") && i + 1 < argc) o.dump = argv[++i];
         else if (!strcmp(a, "--pictures") && i + 1 < argc) o.pictures = atol(argv[++i]);
@@ -94,6 +98,6 @@ int main(int argc, char **argv)
     }
     if (mode == 'p') return probe();
     if (mode == 'S') return serve_run(serve_fd, model_fd, o.microcode);
-    if (!mode) return usage();
+    if (!mode || (o.full && (o.protocol || !o.jump))) return usage();
     return check_run(&o);
 }

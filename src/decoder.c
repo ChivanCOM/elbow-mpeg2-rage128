@@ -65,7 +65,7 @@ extern mpeg2_mc_t mpeg2_mc;                    /* libmpeg2's function pointers (
 extern void (*mpeg2_idct_copy)(int16_t *block, uint8_t *dest, int stride);
 extern void (*mpeg2_idct_add)(int last, int16_t *block, uint8_t *dest, int stride);
 extern uint8_t mpeg2_coef_at[64];             /* slice.c: the last block's stored coefficients */
-extern int mpeg2_coef_n;
+extern int mpeg2_coef_n;                      /* how many it stored: more than 64 in a damaged block */
 
 #define FSTEP 0x200000u                       /* a fake buffer */
 #define FPS 10
@@ -481,8 +481,9 @@ static void block(struct decoder *d, int16_t *blk, uint8_t *dp, int s, int intra
         blk[0] = 0;
         if (v) { zv[0] = (int16_t)v; m[0] = 0x80000000u; }
     }
-    for (int c = 0; c < mpeg2_coef_n; c++) {
-        int ci = mpeg2_coef_at[c], v = blk[ci] >> 4;
+    int listed = mpeg2_coef_n <= 64, nc = listed ? mpeg2_coef_n : 64;   /* a damaged block that went back over its positions: all of them */
+    for (int c = 0; c < nc; c++) {
+        int ci = listed ? mpeg2_coef_at[c] : c, v = blk[ci] >> 4;
         blk[ci] = 0;
         if (!v) continue;
         int z = d->zzi[ci];
@@ -713,7 +714,6 @@ static enum dec_event stop(struct decoder *d, enum dec_event e)
     d->stopped = 1;
     d->stop_event = e;
     d->making = 0;
-    d->pending = 0;
     for (int b = 0; b < d->L.nbuf; b++) d->buf[b].ref = 0;   /* libmpeg2 starts afresh at dec_flush */
     if (e == DEC_FAULT) d->st.faults++;
     active = NULL;
@@ -759,7 +759,6 @@ static void picture(struct decoder *d)
     if (type == PIC_FLAG_CODING_TYPE_B && !skip && (d->skip_b || (d->refs < 2 && !d->closed_gop))) skip = 1;
     mpeg2_skip(d->m, skip);
     d->skipping = skip;
-    d->pending = 1;
 }
 
 /* STATE_SLICE, STATE_END: the picture made is complete; the one to show comes out; the one given up
@@ -867,6 +866,7 @@ enum dec_event dec_run(struct decoder *d, struct dec_picture *pic)
         if (d->ended) { active = NULL; return DEC_NEED_DATA; }
         double t0 = now();
         mpeg2_state_t s = mpeg2_parse(d->m);
+        if (s == STATE_PICTURE) d->pending = 1;
         turn_end(d);
         d->st.decode += now() - t0;
         if (d->fault) {
@@ -946,7 +946,16 @@ void dec_free_buffer(struct decoder *d, int b)
 void dec_flush(struct decoder *d, uint32_t held)
 {
     for (int b = 0; b < d->L.nbuf; b++) d->buf[b].shown |= (int)(held >> b & 1);
-    mpeg2_reset(d->m, 0);                              /* the sequence kept: a jump need not land on a sequence header */
+    if (d->pending) {
+        /* a picture waits for its buffer. It gets the one with no video memory: mpeg2_reset keeps
+         * the pointers to libmpeg2's three buffers, and the pointer of a picture without one is
+         * NULL, which the next picture would read as its reference */
+        d->skipping = 1;
+        give_buffer(d);
+    }
+    /* the sequence kept: a jump need not land on a sequence header. One the chip path cannot make is
+     * not kept: decoding begins again at the next sequence header */
+    mpeg2_reset(d->m, d->stopped && d->stop_event == DEC_UNSUPPORTED);
     d->gen++;
     for (int b = 0; b < d->L.nbuf; b++) d->buf[b].ref = 0;
     d->pending = d->making = d->skipping = 0;

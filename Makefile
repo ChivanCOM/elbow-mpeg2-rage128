@@ -2,8 +2,12 @@
 #
 #   make                  the program into build/ (O=DIR for another folder)
 #   make check            the decoder's commands checked on the model against libmpeg2, in this
-#                         process and through the player's protocol, with and without jumps (clips
-#                         made with ffmpeg; CHECK_CLIPS="a.vob b.mpg" adds others)
+#                         process and through the player's protocol, with and without jumps, and
+#                         that it goes on in damaged streams (clips made with ffmpeg;
+#                         CHECK_CLIPS="a.vob b.mpg" adds others)
+#   make check O=build-asan CFLAGS="-O1 -g -fsanitize=address,undefined -fno-sanitize=shift"
+#                         the same, and nothing read or written outside its memory (libmpeg2
+#                         shifts negative numbers, which every compiler it is built with allows)
 #   make install DESTDIR=...
 #
 # A cross build: make CC=powerpc-linux-gnu-gcc (HOSTCC builds tools/extract-microcode for the
@@ -66,11 +70,14 @@ $(O)/clips/progressive.mpg: | $(O)/clips
 $(O)/clips/mpeg1.mpg: | $(O)/clips
 	$(FFMPEG) -loglevel error -y -f lavfi -i testsrc2=size=352x288:rate=25 -t 4 -c:v mpeg1video -b:v 1M -g 12 -bf 2 -f mpeg $@
 
-# Each clip three ways: in this process; through the protocol as the player decodes (serve mode in
-# a process of its own); and through it with a jump every 7 pictures
+# Each clip in this process; through the protocol as the player decodes (serve mode in a process of
+# its own); through it with a jump every 7 pictures; with jumps made while the decoder waits for a
+# buffer (how many it has decides which kind of picture waits: in each clip a reference picture does
+# with 0x3 or 0xf held); and with damaged data
 check: $(PROGRAM) $(CLIPS)
 	@set -e; for c in $(CLIPS) $(CHECK_CLIPS); do \
-	  for how in "" "--protocol" "--protocol --jump 7" "--protocol --held 0x5" "--protocol --jump 7 --held 0x5"; do \
+	  for how in "" "--protocol" "--protocol --jump 7" "--protocol --held 0x5" "--protocol --jump 7 --held 0x5" \
+	    "--jump 1 --full" "--jump 1 --full --held 0x3" "--jump 1 --full --held 0xf" "--damage 1" "--damage 2 --protocol" "--damage 3 --jump 7" "--damage 4 --jump 1 --full --held 0x3"; do \
 	    echo "== $$c $$how"; $(PROGRAM) --check $$c --model $$how; \
 	  done; \
 	done

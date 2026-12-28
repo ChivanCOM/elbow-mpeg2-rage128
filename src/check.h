@@ -17,10 +17,14 @@ struct check_options {
                                                  stream left out (0: none) */
     uint32_t held;                            /* buffers the player holds and never frees (bit b: buffer b): from the start
                                                  (START), or with jump from the first jump on (FLUSH) */
+    int full;                                 /* with jump, in this process only: from then on no picture is freed, and the jump
+                                                 is made while the decoder waits for a buffer */
+    uint32_t damage;                          /* bytes of the stream changed, at places this number decides (0: none). No
+                                                 comparison: the decoder must go on to the end without a fault */
 };
 
 /* 0: every picture as libmpeg2's (the model: identical; the chip: within its IDCT's rounding);
- * 1: not; 2: the test could not run. What it found goes to standard output */
+ * 1: not (or a fault); 2: the test could not run. What it found goes to standard output */
 int check_run(const struct check_options *o);
 
 #endif

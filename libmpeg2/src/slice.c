@@ -43,7 +43,9 @@ extern void (* mpeg2_cpu_state_restore) (cpu_state_t * state);
  * decoding stored, by their index in DCTblock, in the order they came. The Rage 128 path sends a
  * block's coefficients to the chip as they are, and with this list it finds them without looking
  * at all 64. Each get_*_block function empties the list and adds every coefficient it stores; the
- * mismatch control's change of coefficient 63 (MPEG-2 only) is not in it. */
+ * mismatch control's change of coefficient 63 (MPEG-2 only) is not in it. A damaged block can store
+ * more than 64 (a position past the end begins again at the start): mpeg2_coef_n counts them all,
+ * and the list then no longer has every position. */
 uint8_t mpeg2_coef_at[64];
 int mpeg2_coef_n;
 
@@ -393,7 +395,7 @@ static void get_intra_block_B14 (mpeg2_decoder_t * const decoder,
 
 	    SATURATE (val);
 	    dest[j] = val;
-	    mpeg2_coef_at[mpeg2_coef_n++] = j;
+	    mpeg2_coef_at[mpeg2_coef_n++ & 63] = j;
 	    mismatch ^= val;
 
 	    bit_buf <<= 1;
@@ -423,7 +425,7 @@ static void get_intra_block_B14 (mpeg2_decoder_t * const decoder,
 
 	    SATURATE (val);
 	    dest[j] = val;
-	    mpeg2_coef_at[mpeg2_coef_n++] = j;
+	    mpeg2_coef_at[mpeg2_coef_n++ & 63] = j;
 	    mismatch ^= val;
 
 	    DUMPBITS (bit_buf, bits, 12);
@@ -507,7 +509,7 @@ static void get_intra_block_B15 (mpeg2_decoder_t * const decoder,
 
 		SATURATE (val);
 		dest[j] = val;
-		mpeg2_coef_at[mpeg2_coef_n++] = j;
+		mpeg2_coef_at[mpeg2_coef_n++ & 63] = j;
 		mismatch ^= val;
 
 		bit_buf <<= 1;
@@ -536,7 +538,7 @@ static void get_intra_block_B15 (mpeg2_decoder_t * const decoder,
 
 		SATURATE (val);
 		dest[j] = val;
-		mpeg2_coef_at[mpeg2_coef_n++] = j;
+		mpeg2_coef_at[mpeg2_coef_n++ & 63] = j;
 		mismatch ^= val;
 
 		DUMPBITS (bit_buf, bits, 12);
@@ -628,7 +630,7 @@ static int get_non_intra_block (mpeg2_decoder_t * const decoder,
 
 	    SATURATE (val);
 	    dest[j] = val;
-	    mpeg2_coef_at[mpeg2_coef_n++] = j;
+	    mpeg2_coef_at[mpeg2_coef_n++ & 63] = j;
 	    mismatch ^= val;
 
 	    bit_buf <<= 1;
@@ -662,7 +664,7 @@ static int get_non_intra_block (mpeg2_decoder_t * const decoder,
 
 	    SATURATE (val);
 	    dest[j] = val;
-	    mpeg2_coef_at[mpeg2_coef_n++] = j;
+	    mpeg2_coef_at[mpeg2_coef_n++ & 63] = j;
 	    mismatch ^= val;
 
 	    DUMPBITS (bit_buf, bits, 12);
@@ -749,7 +751,7 @@ static void get_mpeg1_intra_block (mpeg2_decoder_t * const decoder)
 
 	    SATURATE (val);
 	    dest[j] = val;
-	    mpeg2_coef_at[mpeg2_coef_n++] = j;
+	    mpeg2_coef_at[mpeg2_coef_n++ & 63] = j;
 
 	    bit_buf <<= 1;
 	    NEEDBITS (bit_buf, bits, bit_ptr);
@@ -786,7 +788,7 @@ static void get_mpeg1_intra_block (mpeg2_decoder_t * const decoder)
 
 	    SATURATE (val);
 	    dest[j] = val;
-	    mpeg2_coef_at[mpeg2_coef_n++] = j;
+	    mpeg2_coef_at[mpeg2_coef_n++ & 63] = j;
 
 	    DUMPBITS (bit_buf, bits, 8);
 	    NEEDBITS (bit_buf, bits, bit_ptr);
@@ -876,7 +878,7 @@ static int get_mpeg1_non_intra_block (mpeg2_decoder_t * const decoder)
 
 	    SATURATE (val);
 	    dest[j] = val;
-	    mpeg2_coef_at[mpeg2_coef_n++] = j;
+	    mpeg2_coef_at[mpeg2_coef_n++ & 63] = j;
 
 	    bit_buf <<= 1;
 	    NEEDBITS (bit_buf, bits, bit_ptr);
@@ -917,7 +919,7 @@ static int get_mpeg1_non_intra_block (mpeg2_decoder_t * const decoder)
 
 	    SATURATE (val);
 	    dest[j] = val;
-	    mpeg2_coef_at[mpeg2_coef_n++] = j;
+	    mpeg2_coef_at[mpeg2_coef_n++ & 63] = j;
 
 	    DUMPBITS (bit_buf, bits, 8);
 	    NEEDBITS (bit_buf, bits, bit_ptr);
